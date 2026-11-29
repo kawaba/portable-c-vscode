@@ -173,10 +173,21 @@ if ((Test-Path $extFile) -and (Test-Path $codePath)) {
     $count = 1
     $total = $extensions.Count
     
-    foreach ($ext in $extensions) {
-        Write-SubStep "[$count/$total] インストール中: $ext"
-        & $codePath --install-extension $ext --force 2>&1 | Out-Null
-        $count++
+    # code.cmd（内部でNode.jsを実行）が stderr に非致命的な警告
+    # （DeprecationWarning など）を出力すると、PowerShell はそれを
+    # ErrorRecord として扱うため、$ErrorActionPreference = "Stop" の
+    # もとではスクリプト全体が停止してしまう。インストール処理中だけ
+    # 一時的に緩和する。
+    $previousEAP = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        foreach ($ext in $extensions) {
+            Write-SubStep "[$count/$total] インストール中: $ext"
+            & $codePath --install-extension $ext --force 2>&1 | Out-Null
+            $count++
+        }
+    } finally {
+        $ErrorActionPreference = $previousEAP
     }
     
     Write-Success "拡張機能のインストール完了 ($total 個)"
