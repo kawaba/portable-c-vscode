@@ -2,6 +2,8 @@
     // ============================================
     // エディタ基本設定
     // ============================================
+    // SPD の罫線をそろえて表示するため PlemolJP HS を使う（setup.ps1 がインストールする）
+    "editor.fontFamily": "'PlemolJP HS', Consolas, 'MS Gothic', monospace",
     "editor.fontSize": 14,
     "editor.tabSize": 4,
     "editor.insertSpaces": true,

@@ -18,6 +18,9 @@ webfreak.debug
 xaver.clang-format
 esbenp.prettier-vscode
 
+# --- SPD ---
+kawaba.spd-editor
+
 # --- 日本語化 ---
 ms-ceintl.vscode-language-pack-ja
 

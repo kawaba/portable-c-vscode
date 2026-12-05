@@ -92,7 +92,7 @@ New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
 # ============================================================
 # 1. MinGW-w64 のダウンロード・展開
 # ============================================================
-Write-Step "1/6" "MinGW-w64 をダウンロード中..."
+Write-Step "1/7" "MinGW-w64 をダウンロード中..."
 
 $mingwDir = Join-Path $baseDir "mingw64"
 $mingwZip = Join-Path $tempDir "mingw.zip"
@@ -136,7 +136,7 @@ if (Test-Path $gccPath) {
 # ============================================================
 # 2. VS Code Portable のダウンロード・展開
 # ============================================================
-Write-Step "2/6" "VS Code Portable をダウンロード中..."
+Write-Step "2/7" "VS Code Portable をダウンロード中..."
 
 $vscodeDir = Join-Path $baseDir "vscode"
 $vscodeZip = Join-Path $tempDir "vscode.zip"
@@ -162,7 +162,7 @@ if (Test-Path $vscodeDir) {
 # ============================================================
 # 3. VS Code 拡張機能のインストール
 # ============================================================
-Write-Step "3/6" "VS Code 拡張機能をインストール中..."
+Write-Step "3/7" "VS Code 拡張機能をインストール中..."
 
 $extFile = Join-Path $baseDir "config\extensions.txt"
 $codePath = Join-Path $vscodeDir "bin\code.cmd"
@@ -198,7 +198,7 @@ if ((Test-Path $extFile) -and (Test-Path $codePath)) {
 # ============================================================
 # 4. VS Code 日本語化設定
 # ============================================================
-Write-Step "4/6" "VS Code の日本語化設定中..."
+Write-Step "4/7" "VS Code の日本語化設定中..."
 
 $localeDir = Join-Path $vscodeDir "data\user-data\User"
 $localeFile = Join-Path $localeDir "locale.json"
@@ -216,9 +216,94 @@ if (-not (Test-Path $localeDir)) {
 Write-Success "日本語化設定 (locale.json) 完了"
 
 # ============================================================
-# 5. C言語ライブラリのダウンロード
+# 5. PlemolJP HS フォント (SPD 表示用) のインストール
+#   workspace\.vscode\settings.json でエディタのフォントに指定している
+#   Regular と Bold のみ、ユーザー単位でインストール (管理者権限不要)
+#   失敗してもセットアップは続行する
 # ============================================================
-Write-Step "5/6" "C言語ライブラリをダウンロード中..."
+Write-Step "5/7" "SPD 表示用のフォント PlemolJP HS をインストール中..."
+
+$FontVersion = "v3.1.0"
+$FontUrl     = "https://github.com/yuru7/PlemolJP/releases/download/$FontVersion/PlemolJP_HS_$FontVersion.zip"
+$FontSha256  = "3DA6BAFA30BD51BD6A7AB9C2CADC21B005565F4AF5099DF02B54E6EB5C9CAF85"
+$FontZip     = Join-Path $tempDir "PlemolJP_HS.zip"
+# zip 内のパス => レジストリの値名
+$FontFiles = [ordered]@{
+    "PlemolJP_HS_$FontVersion/PlemolJP_HS/PlemolJPHS-Regular.ttf" = "PlemolJP HS Regular (TrueType)"
+    "PlemolJP_HS_$FontVersion/PlemolJP_HS/PlemolJPHS-Bold.ttf"    = "PlemolJP HS Bold (TrueType)"
+}
+
+function Test-FontInstalled($valueName) {
+    $pattern = ($valueName -replace " \(TrueType\)$", "") + "*"
+    foreach ($key in @("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts",
+                       "HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts")) {
+        if (Test-Path $key) {
+            $props = (Get-ItemProperty $key).PSObject.Properties | Where-Object { $_.Name -like $pattern }
+            if ($props) { return $true }
+        }
+    }
+    return $false
+}
+
+$MissingFonts = @($FontFiles.Keys | Where-Object { -not (Test-FontInstalled $FontFiles[$_]) })
+
+if ($MissingFonts.Count -eq 0) {
+    Write-Success "PlemolJP HS はインストール済みです"
+} else {
+    try {
+        Write-SubStep "ダウンロード中: PlemolJP HS"
+        Invoke-WebRequest -Uri $FontUrl -OutFile $FontZip -UseBasicParsing
+        $hash = (Get-FileHash $FontZip -Algorithm SHA256).Hash
+        if ($hash -ne $FontSha256) {
+            throw "SHA256 が一致しません ($hash)"
+        }
+
+        $UserFontDir = "$env:LOCALAPPDATA\Microsoft\Windows\Fonts"
+        if (!(Test-Path $UserFontDir)) { New-Item -ItemType Directory -Path $UserFontDir | Out-Null }
+        $FontRegKey = "HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"
+        if (!(Test-Path $FontRegKey)) { New-Item -Path $FontRegKey -Force | Out-Null }
+
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        Add-Type -Namespace Win32 -Name FontApi -MemberDefinition @'
+[DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+public static extern int AddFontResource(string lpFileName);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+'@
+
+        $archive = [System.IO.Compression.ZipFile]::OpenRead($FontZip)
+        try {
+            foreach ($entryPath in $MissingFonts) {
+                $entry = $archive.GetEntry($entryPath)
+                if ($null -eq $entry) { throw "zip 内に $entryPath が見つかりません" }
+                $dest = Join-Path $UserFontDir $entry.Name
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)
+                New-ItemProperty -Path $FontRegKey -Name $FontFiles[$entryPath] -Value $dest -PropertyType String -Force | Out-Null
+                [void][Win32.FontApi]::AddFontResource($dest)
+                Write-SubStep "installed: $($entry.Name)"
+            }
+        } finally {
+            $archive.Dispose()
+        }
+
+        # 起動中のアプリにフォントの追加を通知 (HWND_BROADCAST, WM_FONTCHANGE)
+        $result = [UIntPtr]::Zero
+        [void][Win32.FontApi]::SendMessageTimeout([IntPtr]0xffff, 0x001D, [UIntPtr]::Zero, [IntPtr]::Zero, 0x0002, 1000, [ref]$result)
+
+        Write-Success "PlemolJP HS をインストールしました"
+    } catch {
+        Write-Warning "PlemolJP HS フォントのインストールに失敗しました: $_"
+        Write-Host "    セットアップは続行します。SPD を正しく表示するには、次の URL から zip を" -ForegroundColor Yellow
+        Write-Host "    ダウンロードし、PlemolJP_HS フォルダの PlemolJPHS-Regular.ttf と" -ForegroundColor Yellow
+        Write-Host "    PlemolJPHS-Bold.ttf を手動でインストールしてください。" -ForegroundColor Yellow
+        Write-Host "    $FontUrl" -ForegroundColor Yellow
+    }
+}
+
+# ============================================================
+# 6. C言語ライブラリのダウンロード
+# ============================================================
+Write-Step "6/7" "C言語ライブラリをダウンロード中..."
 
 $includeDir = Join-Path $baseDir "workspace\include"
 $libDir = Join-Path $baseDir "workspace\lib"
@@ -281,9 +366,9 @@ try {
 Write-Success "ライブラリのダウンロード完了"
 
 # ============================================================
-# 6. クリーンアップ
+# 7. クリーンアップ
 # ============================================================
-Write-Step "6/6" "クリーンアップ中..."
+Write-Step "7/7" "クリーンアップ中..."
 
 # 一時フォルダ削除
 Remove-Item $tempDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -329,7 +414,8 @@ Write-Host "  2. VS Codeが起動します" -ForegroundColor Yellow
 Write-Host ""
 Write-Host "インストールされた環境:" -ForegroundColor White
 Write-Host "  ・MinGW-w64 (GCC, GDB, Make)" -ForegroundColor Gray
-Write-Host "  ・VS Code (Portable)" -ForegroundColor Gray
+Write-Host "  ・VS Code (Portable。SPD エディタを含む)" -ForegroundColor Gray
+Write-Host "  ・PlemolJP HS フォント (SPD 表示用)" -ForegroundColor Gray
 Write-Host "  ・C言語ライブラリ:" -ForegroundColor Gray
 Write-Host "      - raylib (図形描画・ゲーム)" -ForegroundColor Gray
 Write-Host "      - stb_image (PNG画像処理)" -ForegroundColor Gray
